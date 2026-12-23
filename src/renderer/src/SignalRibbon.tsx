@@ -7,6 +7,8 @@ interface RibbonProps {
   modeLabel: string
 }
 
+const CSS_HEIGHT = 78
+
 export function SignalRibbon({ chest, pulse, blowStrength, modeLabel }: RibbonProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
 
@@ -15,33 +17,64 @@ export function SignalRibbon({ chest, pulse, blowStrength, modeLabel }: RibbonPr
     if (!canvas) return
     const ctx = canvas.getContext('2d')
     if (!ctx) return
-    const w = canvas.width
-    const h = canvas.height
-    ctx.clearRect(0, 0, w, h)
-    ctx.fillStyle = 'rgba(12, 8, 6, 0.72)'
-    ctx.fillRect(0, 0, w, h)
 
-    drawWave(ctx, chest, w, h * 0.58, '#ffbf69', 18)
-    drawWave(ctx, pulse, w, h * 0.58, 'rgba(255, 120, 140, 0.7)', 46)
+    const draw = () => {
+      // Size the bitmap to the displayed size times the device pixel ratio so the
+      // strip is crisp and nothing is stretched from a fixed 920px bitmap.
+      const dpr = window.devicePixelRatio || 1
+      const cssW = Math.max(1, canvas.clientWidth)
+      const cssH = Math.max(1, canvas.clientHeight || CSS_HEIGHT)
+      const pxW = Math.round(cssW * dpr)
+      const pxH = Math.round(cssH * dpr)
+      if (canvas.width !== pxW || canvas.height !== pxH) {
+        canvas.width = pxW
+        canvas.height = pxH
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      const w = cssW
+      const h = cssH
+      ctx.clearRect(0, 0, w, h)
+      ctx.fillStyle = 'rgba(12, 8, 6, 0.72)'
+      ctx.fillRect(0, 0, w, h)
 
-    ctx.fillStyle = 'rgba(255, 236, 210, 0.8)'
-    ctx.font = '12px Georgia, serif'
-    ctx.fillText('Breath', 12, 16)
-    ctx.fillStyle = 'rgba(255, 170, 180, 0.8)'
-    ctx.fillText('Pulse', 68, 16)
-    ctx.fillStyle = 'rgba(255, 236, 210, 0.7)'
-    ctx.fillText(modeLabel, w - 12 - ctx.measureText(modeLabel).width, 16)
+      // Wave band sits between the label row and the blow meter, with padding so
+      // peaks and troughs (including the pulse line) are never clipped.
+      const top = 22
+      const bottom = h - 20
+      const mid = (top + bottom) / 2
+      const halfBand = Math.max(4, (bottom - top) / 2 - 2)
 
-    const meterX = 12
-    const meterY = h - 16
-    const meterW = w - 24
-    ctx.fillStyle = 'rgba(255,255,255,0.08)'
-    ctx.fillRect(meterX, meterY, meterW, 8)
-    ctx.fillStyle = blowStrength > 0.85 ? '#ff8a4a' : '#f0c27a'
-    ctx.fillRect(meterX, meterY, meterW * Math.min(1, blowStrength), 8)
+      drawWave(ctx, chest, w, mid, halfBand * 0.85, '#ffbf69')
+      drawWave(ctx, pulse, w, mid, halfBand, 'rgba(255, 120, 140, 0.7)')
+
+      ctx.fillStyle = 'rgba(255, 236, 210, 0.8)'
+      ctx.font = '12px Georgia, serif'
+      ctx.fillText('Breath', 12, 15)
+      ctx.fillStyle = 'rgba(255, 170, 180, 0.8)'
+      ctx.fillText('Pulse', 68, 15)
+      ctx.fillStyle = 'rgba(255, 236, 210, 0.7)'
+      ctx.fillText(modeLabel, w - 12 - ctx.measureText(modeLabel).width, 15)
+
+      const meterX = 12
+      const meterY = h - 14
+      const meterW = w - 24
+      ctx.fillStyle = 'rgba(255,255,255,0.08)'
+      ctx.fillRect(meterX, meterY, meterW, 8)
+      ctx.fillStyle = blowStrength > 0.85 ? '#ff8a4a' : '#f0c27a'
+      ctx.fillRect(meterX, meterY, meterW * Math.min(1, blowStrength), 8)
+    }
+
+    draw()
+    const observer = new ResizeObserver(draw)
+    observer.observe(canvas)
+    window.addEventListener('resize', draw)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', draw)
+    }
   }, [chest, pulse, blowStrength, modeLabel])
 
-  return <canvas ref={canvasRef} className="ribbon-canvas" width={920} height={78} />
+  return <canvas ref={canvasRef} className="ribbon-canvas" />
 }
 
 function drawWave(
@@ -49,8 +82,8 @@ function drawWave(
   values: number[],
   w: number,
   mid: number,
-  color: string,
-  amp: number
+  amp: number,
+  color: string
 ): void {
   if (values.length < 2) return
   const min = Math.min(...values)

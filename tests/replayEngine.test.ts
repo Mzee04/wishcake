@@ -24,7 +24,7 @@ describe('ReplayEngine', () => {
     const puff = engine.frameAt(2320)
     const recovered = engine.frameAt(2800)
     const blow = engine.frameAt(5600)
-    const smile = engine.frameAt(9600)
+    const smile = engine.frameAt(11500)
     expect(Math.abs(puff.chest)).toBeGreaterThan(Math.abs(rest.chest) + 0.4)
     expect(puff.chest).toBeLessThan(rest.chest)
     expect(recovered.chest).toBeGreaterThan(puff.chest)

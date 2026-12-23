@@ -4,7 +4,6 @@ export type GamePhase =
   | 'consent'
   | 'calibration'
   | 'blowing'
-  | 'allOut'
   | 'smile'
   | 'wishGranted'
   | 'challengeFailed'

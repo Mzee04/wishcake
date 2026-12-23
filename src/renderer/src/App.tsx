@@ -22,6 +22,10 @@ export function App() {
   const modeRef = useRef<PlayMode | null>(null)
   const runningRef = useRef(false)
   const sampleStartRef = useRef(0)
+  /** Incremented whenever playback (re)starts or stops; stale loops see a new id and exit. */
+  const playbackIdRef = useRef(0)
+  const liveGenRef = useRef(0)
+  const sampleTimerRef = useRef<number | null>(null)
   const lastPulseRef = useRef({ pulse: 0.2, pulseRate: 72 })
   const lastPhaseRef = useRef(sessionRef.current.snapshot().phase)
   const lastOutRef = useRef(0)
@@ -38,6 +42,12 @@ export function App() {
   const [chest, setChest] = useState<number[]>([])
   const [pulse, setPulse] = useState<number[]>([])
   const [showConsent, setShowConsent] = useState(true)
+  const [sampleEnded, setSampleEnded] = useState(false)
+  const [keyNote, setKeyNote] = useState<string | null>(null)
+  const debug = useMemo(() => {
+    const q = window.location.search + window.location.hash
+    return q.includes('debug=1')
+  }, [])
 
   const level = levelAt(snap.levelIndex)
   const modeLabel = mode === 'sample' ? SAMPLE_RECORDING_LABEL : mode === 'live' ? 'Live Webcam' : 'Idle'
@@ -50,7 +60,9 @@ export function App() {
       setShowConsent(true)
     })
     return () => {
+      playbackIdRef.current += 1
       runningRef.current = false
+      if (sampleTimerRef.current !== null) window.clearTimeout(sampleTimerRef.current)
       void liveRef.current.stop()
       audioRef.current.dispose()
     }
@@ -106,24 +118,51 @@ export function App() {
     lastPhaseRef.current = next.phase
   }
 
+  /** Cancel any running sample playback loop. */
+  const cancelSampleLoop = () => {
+    playbackIdRef.current += 1
+    runningRef.current = false
+    if (sampleTimerRef.current !== null) {
+      window.clearTimeout(sampleTimerRef.current)
+      sampleTimerRef.current = null
+    }
+  }
+
+  /** Stop the live SmartSpectra session and release the camera preview. */
+  const stopLive = async () => {
+    liveGenRef.current += 1
+    await liveRef.current.stop()
+    if (videoRef.current) videoRef.current.srcObject = null
+  }
+
   const startSample = () => {
+    cancelSampleLoop()
+    const playbackId = playbackIdRef.current
     runningRef.current = true
+    setSampleEnded(false)
     sampleStartRef.current = performance.now()
     sceneRef.current.reset()
     const tick = () => {
-      if (!runningRef.current || modeRef.current !== 'sample') return
+      if (playbackId !== playbackIdRef.current || !runningRef.current || modeRef.current !== 'sample') {
+        return
+      }
       const elapsed = performance.now() - sampleStartRef.current
       const frame = replayRef.current.frameAt(elapsed)
       ingest(frame)
       if (elapsed < replayRef.current.durationMs + 400) {
-        window.setTimeout(tick, 1000 / 30)
+        sampleTimerRef.current = window.setTimeout(tick, 1000 / 30)
+      } else {
+        sampleTimerRef.current = null
+        setSampleEnded(true)
       }
     }
     tick()
   }
 
   const startLive = async () => {
+    const liveGen = ++liveGenRef.current
     const key = await window.wishcake.getApiKey()
+    if (liveGen !== liveGenRef.current || modeRef.current !== 'live') return
     if (!key) {
       setError('Live Webcam Mode needs a SmartSpectra API key. Enter one below, or play the sample recording.')
       return
@@ -133,21 +172,42 @@ export function App() {
     try {
       await liveRef.current.start(key, {
         onFrames: (frames) => {
+          // Drop frames from a session that was stopped or replaced (e.g. switched to sample).
+          if (liveGen !== liveGenRef.current || modeRef.current !== 'live') return
           for (const frame of frames) ingest(frame)
         },
-        onStatus: (hint) => setStatus(hint),
-        onError: (message) => setError(message),
+        onStatus: (hint) => {
+          if (liveGen === liveGenRef.current && modeRef.current === 'live') setStatus(hint)
+        },
+        onError: (message) => {
+          if (liveGen === liveGenRef.current && modeRef.current === 'live') setError(message)
+        },
         onStream: (stream) => {
+          if (liveGen !== liveGenRef.current || modeRef.current !== 'live') {
+            for (const track of stream.getTracks()) track.stop()
+            return
+          }
           if (videoRef.current) videoRef.current.srcObject = stream
         }
       })
+      if (liveGen !== liveGenRef.current || modeRef.current !== 'live') {
+        // The user switched away while the camera was starting.
+        await liveRef.current.stop()
+        return
+      }
       setStatus('Camera is live. Stay still, keep your chest in frame, and breathe.')
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not start SmartSpectra.')
+      if (liveGen === liveGenRef.current && modeRef.current === 'live') {
+        setError(err instanceof Error ? err.message : 'Could not start SmartSpectra.')
+      }
     }
   }
 
   const begin = async (nextMode: PlayMode) => {
+    // Cancel any previous playback loop and always release the camera before a new mode starts.
+    cancelSampleLoop()
+    await stopLive()
+    setError(null)
     await audioRef.current.unlock()
     await window.wishcake.setConsented(true)
     if (apiKeyDraft.trim()) await window.wishcake.saveApiKey(apiKeyDraft.trim())
@@ -162,7 +222,6 @@ export function App() {
     setMode(nextMode)
     setShowConsent(false)
     setSnap(sessionRef.current.snapshot())
-    runningRef.current = true
     if (nextMode === 'sample') {
       setStatus(`${SAMPLE_RECORDING_LABEL}: resting breath, short puff, long blow, then a held smile.`)
       startSample()
@@ -179,6 +238,7 @@ export function App() {
   }
 
   const replaySample = () => {
+    cancelSampleLoop()
     sessionRef.current.retryLevel()
     sceneRef.current.reset()
     setSnap(sessionRef.current.snapshot())
@@ -186,6 +246,8 @@ export function App() {
   }
 
   const nextCake = () => {
+    if (sessionRef.current.snapshot().phase !== 'wishGranted') return
+    cancelSampleLoop()
     sessionRef.current.nextLevel()
     sceneRef.current.reset()
     setSnap(sessionRef.current.snapshot())
@@ -193,13 +255,34 @@ export function App() {
   }
 
   const retry = () => {
+    cancelSampleLoop()
     sessionRef.current.retryLevel()
     sceneRef.current.reset()
     setSnap(sessionRef.current.snapshot())
     if (modeRef.current === 'sample') startSample()
   }
 
+  const clearKey = async () => {
+    await window.wishcake.clearApiKey()
+    setApiKeyDraft('')
+    const state = await window.wishcake.getBootstrap()
+    setBoot(state)
+    setKeyNote(
+      state.envApiKeyPresent
+        ? 'Saved API key cleared. SMARTSPECTRA_API_KEY is still set in the environment.'
+        : 'Saved API key cleared from this computer.'
+    )
+  }
+
   const stats = snap.stats
+  const litCount = snap.candles.filter((c) => c.lit).length
+  const roundOver = snap.phase === 'wishGranted' || snap.phase === 'challengeFailed'
+  const sampleStuck = mode === 'sample' && sampleEnded && !roundOver && litCount > 0
+  const showRetry =
+    Boolean(mode) &&
+    !showConsent &&
+    snap.phase !== 'wishGranted' &&
+    snap.phase !== 'challengeFailed'
   const keyReady = Boolean(boot?.envApiKeyPresent || boot?.storedApiKeyPresent || apiKeyDraft.trim())
 
   const wishLine = useMemo(() => {
@@ -223,6 +306,11 @@ export function App() {
           <button className="ghost" onClick={() => void toggleMute()}>
             {muted ? 'Unmute' : 'Mute'}
           </button>
+          {showRetry && (
+            <button className="ghost" onClick={retry}>
+              {mode === 'sample' ? 'Replay sample' : 'Retry'}
+            </button>
+          )}
           <button className="ghost" onClick={() => setShowConsent(true)}>
             Consent
           </button>
@@ -245,15 +333,41 @@ export function App() {
           <div className="banner">{error ?? status}</div>
         )}
 
+        {sampleStuck && (
+          <div className="overlay">
+            <div className="card">
+              <h1>Candles still lit</h1>
+              <p>
+                The sample recording ended with {litCount} of {snap.candles.length} candles still
+                lit. Replay it to try this cake again.
+              </p>
+              <button className="primary" onClick={retry}>
+                Replay sample
+              </button>
+            </div>
+          </div>
+        )}
+
+        {debug && mode === 'live' && (
+          <div className="debug-readout">
+            debug · resting amplitude {snap.blow.restingAmplitude.toFixed(4)} · resting drop vel{' '}
+            {snap.blow.restingDropVelocity.toFixed(4)} · chest {snap.blow.chest.toFixed(4)} · depth{' '}
+            {snap.blow.depth.toFixed(2)} · calibrated {String(snap.blow.calibrated)}
+          </div>
+        )}
+
         {showConsent && (
           <div className="overlay">
             <div className="card">
               <h1>Before the candles light</h1>
               <p>
                 Wishcake uses the Presage SmartSpectra SDK to read breathing, pulse, and facial
-                landmarks from a camera. Processing stays on this device. Raw video is never uploaded
-                and recordings are never stored. SDK telemetry is off: Wishcake sets
-                <code> enableTelemetry: false</code>.
+                landmarks from a camera. SmartSpectra computes these signals on this device. To
+                start Live Webcam Mode, the SDK contacts Presage over the internet to validate your
+                API key and subscription. Raw video is never uploaded, and Wishcake never stores
+                recordings. SDK telemetry is off: Wishcake sets
+                <code> enableTelemetry: false</code>, so the SDK sends no session summaries or
+                device-readiness reports.
               </p>
               <ul>
                 <li>Chest / breathing trace moves the candle flames continuously.</li>
@@ -273,7 +387,13 @@ export function App() {
                   value={apiKeyDraft}
                   onChange={(e) => setApiKeyDraft(e.target.value)}
                 />
+                {(boot?.storedApiKeyPresent || boot?.envApiKeyPresent) && (
+                  <button className="ghost" onClick={() => void clearKey()}>
+                    Clear API key
+                  </button>
+                )}
               </div>
+              {keyNote && <p className="key-note">{keyNote}</p>}
               <div className="choices">
                 <button className="choice" onClick={() => void begin('live')} disabled={!keyReady}>
                   <strong>Live Webcam Mode</strong>

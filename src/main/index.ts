@@ -8,8 +8,11 @@ import { envApiKey, readSettings, writeSettings } from './settings'
 const mainDir = dirname(fileURLToPath(import.meta.url))
 
 function preloadPath(): string {
+  // Prefer the CommonJS preload, which works with sandbox: true.
+  const cjs = join(mainDir, '../preload/index.cjs')
   const mjs = join(mainDir, '../preload/index.mjs')
   const js = join(mainDir, '../preload/index.js')
+  if (existsSync(cjs)) return cjs
   return existsSync(mjs) ? mjs : js
 }
 
@@ -26,7 +29,7 @@ function createWindow(): BrowserWindow {
       preload: preloadPath(),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: true
     }
   })
 

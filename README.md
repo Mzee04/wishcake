@@ -8,7 +8,7 @@ Wishcake is an Electron desktop game for the **Presage SmartSpectra SDK Challeng
 
 - Node.js 20+
 - A desktop with a display
-- **Live Webcam Mode:** a webcam and a SmartSpectra API key from [physiology.presagetech.com](https://physiology.presagetech.com)
+- **Live Webcam Mode:** a webcam, an internet connection (for SmartSpectra API key validation), and a SmartSpectra API key from [physiology.presagetech.com](https://physiology.presagetech.com)
 - **Play Sample Recording:** nothing else — no camera, no API key
 
 ## Run
@@ -80,7 +80,7 @@ Consent screen
 
 Requested SmartSpectra metrics:
 
-- `CHEST_BREATHING`, `ABDOMEN_BREATHING`, `BREATHING_RATE`
+- `CHEST_BREATHING`
 - `PULSE_RATE`, `ARTERIAL_PRESSURE_TRACE`
 - `FACE_LANDMARKS`
 
@@ -89,15 +89,16 @@ Wishcake does **not** request or use blink or talking flags.
 ## Consent and Data Handling
 
 - The camera does **not** start until you accept the first-run consent screen and choose Live Webcam Mode.
-- SmartSpectra reads, on this device only: chest/abdomen breathing traces, breathing rate, pulse rate, arterial pressure (pulse) waveform, and facial landmarks.
-- Wishcake constructs the SDK with **`enableTelemetry: false`**. Default SDK telemetry (session summaries and device-readiness reports) is opted out.
+- SmartSpectra computes its metrics on this device from the camera frames: the chest breathing trace, pulse rate, arterial pressure (pulse) waveform, and facial landmarks.
+- To start Live Webcam Mode, the SDK contacts Presage over the internet to validate your API key and subscription (Presage describes this as gating). Per Presage's SDK documentation, metric computation always runs locally; a network connection is required for that key/subscription check.
+- Wishcake constructs the SDK with **`enableTelemetry: false`**. Default SDK telemetry (aggregate session summaries and device-readiness reports) is opted out; Presage states that when telemetry is disabled, the SDK starts no telemetry session and transmits nothing.
 - Raw video frames stay in local memory for on-device measurement and an optional on-screen preview. Frames are **not uploaded**. Wishcake does **not** store recordings.
 - An API key, if you paste one, is saved only in the local Electron user-data settings file. The `SMARTSPECTRA_API_KEY` environment variable is also read locally.
 - Sample Recording Mode never opens the camera and never needs a key.
 - Wishcake does not call SmartSpectra LLM Insights.
 - No account, no cloud save, no analytics from Wishcake itself.
 
-Presage still authenticates Live Webcam sessions with your API key so the SDK can run. That authentication is between the SDK and Presage; it is not a Wishcake upload of video or vitals.
+Presage still authenticates Live Webcam sessions with your API key so the SDK can run, which needs an internet connection. That authentication is between the SDK and Presage; it is not a Wishcake upload of video or vitals. Sample Recording Mode makes no SDK calls.
 
 ## Limits
 

@@ -12,7 +12,7 @@ import {
 
 export const SAMPLE_RECORDING_LABEL = 'Sample Recording (Replay)'
 export const SAMPLE_HZ = 30
-export const SAMPLE_DURATION_MS = 10800
+export const SAMPLE_DURATION_MS = 13000
 
 export interface SampleRecording {
   id: string
@@ -36,6 +36,8 @@ function restingChest(tMs: number): number {
   return Math.sin((2 * Math.PI * tMs) / period)
 }
 
+const EXHALE_HOLD_END_MS = 9900
+
 function chestAt(tMs: number): number {
   const rest = restingChest(tMs)
   // Short puff: 2100–2480 ms, flames dip and recover.
@@ -46,16 +48,18 @@ function chestAt(tMs: number): number {
         : lerp(1.35, 0, smoothstep(2320, 2680, tMs))
     return rest - dip
   }
-  // Long deliberate exhale: 4300–7900 ms.
-  if (tMs >= 4300 && tMs < 8300) {
+  // Long deliberate exhale: 4300 ms until EXHALE_HOLD_END_MS. Held long enough
+  // that the one recorded breath clears every level, including Ten candles and
+  // the One Breath Challenge.
+  if (tMs >= 4300 && tMs < EXHALE_HOLD_END_MS + 400) {
     if (tMs < 4780) {
       return lerp(restingChest(4300), -2.35, smoothstep(4300, 4780, tMs))
     }
-    if (tMs < 7900) {
+    if (tMs < EXHALE_HOLD_END_MS) {
       const wobble = 0.04 * Math.sin(tMs / 90)
       return -2.35 + wobble
     }
-    return lerp(-2.35, restingChest(8300), smoothstep(7900, 8300, tMs))
+    return lerp(-2.35, restingChest(EXHALE_HOLD_END_MS + 400), smoothstep(EXHALE_HOLD_END_MS, EXHALE_HOLD_END_MS + 400, tMs))
   }
   return rest
 }
@@ -92,9 +96,9 @@ function faceLandmarks(smileAmount: number): Point2[] {
 }
 
 function smileAmountAt(tMs: number): number {
-  // Neutral through the blow, then a held smile after 8600 ms.
-  if (tMs < 8480) return 0
-  if (tMs < 8680) return smoothstep(8480, 8680, tMs)
+  // Neutral through the blow, then a held smile after the exhale recovers.
+  if (tMs < 10500) return 0
+  if (tMs < 10700) return smoothstep(10500, 10700, tMs)
   return 1
 }
 

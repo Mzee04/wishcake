@@ -55,7 +55,29 @@ button, input { font: inherit; }
   border-color: transparent;
   font-weight: 700;
 }
-.ghost:hover, .chip:hover, .choice:hover { border-color: var(--gold); }
+.ghost:hover, .chip:hover, .choice:hover:not(:disabled) { border-color: var(--gold); }
+.choice:disabled,
+.choice:disabled:hover {
+  cursor: not-allowed;
+  opacity: 0.45;
+  filter: grayscale(1);
+  background: rgba(160, 160, 160, 0.06);
+  border-color: rgba(180, 180, 180, 0.18);
+  color: #9a9a9a;
+}
+.choice:disabled span { color: #8a8a8a; }
+.key-note { margin: 8px 0 0; font-size: 13px; }
+.debug-readout {
+  position: absolute;
+  right: 18px;
+  bottom: 12px;
+  font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 6px 10px;
+  color: var(--gold);
+}
 .chip.active { background: rgba(240, 194, 122, 0.18); }
 
 .stage {

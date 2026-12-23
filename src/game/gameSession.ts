@@ -31,11 +31,13 @@ export class GameSession {
   private candlesClearedPerBreath: number[] = []
   private candlesThisBreath = 0
   private breathCount = 0
-  private lastExhaleDurationMs = 0
-  private lastSteadiness = 1
+  /** Deliberate breaths recorded this round (ended, or still held when the last candle went out). */
+  private breathDurationsMs: number[] = []
+  private breathSteadiness: number[] = []
+  /** True while a deliberate breath is in progress and not yet recorded. */
+  private breathOpen = false
   private stats: RoundStats | null = null
   private hint = 'Read the consent note to begin.'
-  private samplePrimed = false
 
   constructor() {
     this.resetCandles()
@@ -62,7 +64,6 @@ export class GameSession {
     this.phase = 'calibration'
     this.blow.reset()
     this.smile.reset()
-    this.samplePrimed = false
     this.hint =
       mode === 'sample'
         ? 'Sample Recording (Replay) is playing. Watch the resting breaths, then the candles.'
@@ -74,7 +75,6 @@ export class GameSession {
         restingDropVelocity: 1.7,
         exhaleSign: -1
       })
-      this.samplePrimed = true
       this.phase = 'blowing'
       this.hint = 'Short puff first — flames should lean and recover. Then blow long and steady.'
     }
@@ -103,14 +103,14 @@ export class GameSession {
         this.hint = 'Hold the blow. Candles go out one by one while the breath stays deep and steady.'
       }
       if (this.candles.every((c) => !c.lit)) {
-        if (this.lastExhaleDurationMs <= 0) {
-          this.lastExhaleDurationMs = Math.max(blow.blowDurationMs, blow.eventDurationMs)
-          this.lastSteadiness = blow.lastBlowSteadiness
-          if (this.candlesThisBreath > 0 && this.candlesClearedPerBreath.length < this.breathCount) {
-            this.candlesClearedPerBreath.push(this.candlesThisBreath)
-          }
+        // The round usually ends while the final breath is still held, so that
+        // breath never fires blowEnded. Record it here with its live steadiness.
+        if (this.breathOpen) {
+          this.recordBreath(
+            Math.max(blow.blowDurationMs, blow.eventDurationMs),
+            blow.blowSteadiness
+          )
         }
-        this.phase = 'allOut'
         this.hint = 'Every candle is out. Hold a real smile to make a wish.'
         this.phase = 'smile'
         this.smile.reset()
@@ -121,8 +121,7 @@ export class GameSession {
       return this.snapshot()
     }
 
-    if (this.phase === 'allOut' || this.phase === 'smile') {
-      this.phase = 'smile'
+    if (this.phase === 'smile') {
       const smile = this.smile.update(frame.tMs, frame.landmarks)
       if (smile.justGranted || smile.held) {
         this.phase = 'wishGranted'
@@ -153,8 +152,9 @@ export class GameSession {
     this.candlesClearedPerBreath = []
     this.candlesThisBreath = 0
     this.breathCount = 0
-    this.lastExhaleDurationMs = 0
-    this.lastSteadiness = 1
+    this.breathDurationsMs = []
+    this.breathSteadiness = []
+    this.breathOpen = false
     this.stats = null
     this.smile.reset()
     this.blow.reset()
@@ -169,20 +169,19 @@ export class GameSession {
         restingDropVelocity: 1.7,
         exhaleSign: -1
       })
-      this.samplePrimed = true
       this.phase = 'blowing'
       this.hint = 'Sample Recording (Replay) restarted. Blow sequence is deterministic.'
     } else {
       this.phase = 'calibration'
       this.hint = 'Sit still and breathe normally while Wishcake learns your resting chest trace.'
     }
-    void this.samplePrimed
   }
 
   private applyBlow(blow: BlowDetectorState): void {
     if (blow.blowStarted) {
       this.breathCount += 1
       this.candlesThisBreath = 0
+      this.breathOpen = true
     }
     if (blow.isDeliberate) {
       const level = levelAt(this.levelIndex)
@@ -201,11 +200,16 @@ export class GameSession {
         currentlyOut += 1
       }
     }
-    if (blow.blowEnded) {
-      this.candlesClearedPerBreath.push(this.candlesThisBreath)
-      this.lastExhaleDurationMs = blow.lastBlowDurationMs
-      this.lastSteadiness = blow.lastBlowSteadiness
+    if (blow.blowEnded && this.breathOpen) {
+      this.recordBreath(blow.lastBlowDurationMs, blow.lastBlowSteadiness)
     }
+  }
+
+  private recordBreath(durationMs: number, steadiness: number): void {
+    this.candlesClearedPerBreath.push(this.candlesThisBreath)
+    this.breathDurationsMs.push(Math.max(0, durationMs))
+    this.breathSteadiness.push(Math.min(1, Math.max(0, steadiness)))
+    this.breathOpen = false
   }
 
   private resetCandles(): void {
@@ -215,10 +219,20 @@ export class GameSession {
 
   private buildStats(): RoundStats {
     const level = levelAt(this.levelIndex)
+    // Exhale time is the total across every deliberate breath in the round.
+    const exhaleDurationMs = this.breathDurationsMs.reduce((sum, d) => sum + d, 0)
+    // Duration-weighted steadiness across those breaths.
+    let steadiness = 1
+    if (this.breathSteadiness.length > 0) {
+      const weights = this.breathDurationsMs.map((d) => Math.max(d, 1))
+      const totalWeight = weights.reduce((sum, w) => sum + w, 0)
+      steadiness =
+        this.breathSteadiness.reduce((sum, v, i) => sum + v * (weights[i] ?? 1), 0) / totalWeight
+    }
     return {
-      exhaleDurationMs: this.lastExhaleDurationMs,
+      exhaleDurationMs,
       candlesClearedPerBreath: [...this.candlesClearedPerBreath],
-      steadiness: this.lastSteadiness,
+      steadiness,
       candlesTotal: level.candles,
       levelName: level.name
     }

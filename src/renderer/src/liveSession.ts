@@ -23,8 +23,6 @@ export class LiveSession {
       enableTelemetry: false,
       requestedMetrics: [
         MetricType.CHEST_BREATHING,
-        MetricType.ABDOMEN_BREATHING,
-        MetricType.BREATHING_RATE,
         MetricType.PULSE_RATE,
         MetricType.ARTERIAL_PRESSURE_TRACE,
         MetricType.FACE_LANDMARKS

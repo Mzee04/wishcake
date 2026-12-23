@@ -113,8 +113,8 @@ export class CakeScene {
     pulseRate: number
   ): void {
     const cx = w * 0.5
-    const baseY = h * 0.7
-    const scale = Math.min(w / 500, h / 390, 2.15)
+    const baseY = h * 0.8
+    const scale = cakeScale(w, h)
     ctx.save()
     ctx.translate(cx, baseY)
     ctx.scale(scale, scale)
@@ -252,8 +252,8 @@ export class CakeScene {
 
   private spawnSmoke(w: number, h: number, index: number, total: number): void {
     const cx = w * 0.5
-    const baseY = h * 0.7
-    const scale = Math.min(w / 500, h / 390, 2.15)
+    const baseY = h * 0.8
+    const scale = cakeScale(w, h)
     const spread = Math.min(150, 18 * total)
     const localX = cx - spread / 2 + (total === 1 ? spread / 2 : (spread * index) / (total - 1))
     const localY = baseY - 88
@@ -337,6 +337,11 @@ export class CakeScene {
     }
     this.particles = next
   }
+}
+
+/** Zoomed-in cake scale so the candles and flames read clearly. */
+function cakeScale(w: number, h: number): number {
+  return Math.min(w / 380, h / 290, 2.9)
 }
 
 function roundRect(

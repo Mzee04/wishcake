@@ -118,7 +118,8 @@ describe('GameSession', () => {
     expect(session.snapshot().levelIndex).toBe(4)
     expect(session.snapshot().candles).toHaveLength(10)
 
-    for (let i = 0; i < 28; i += 1) {
+    // Hold past the deliberate-blow minimum (1100 ms) but not long enough to clear 10 candles.
+    for (let i = 0; i < 40; i += 1) {
       session.ingest({
         tMs: t,
         chest: -2.4,

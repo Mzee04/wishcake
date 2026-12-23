@@ -5,7 +5,22 @@ export interface BlowDetectorConfig {
   puffMaxDurationMs: number
   deliberateMinDurationMs: number
   velocityMultiplier: number
-  minDropVelocity: number
+  /**
+   * Floor for the blow-start drop-velocity threshold, as a multiple of the
+   * calibrated resting-breath amplitude (trace units per second per unit of
+   * peak-to-peak resting amplitude). Relative, so a ±0.1 trace and a ±1.0
+   * trace behave the same.
+   */
+  minDropVelocityPerAmplitude: number
+  /** Relative safety floor for the resting amplitude, as a fraction of the calibration peak magnitude. */
+  amplitudeFloorFraction: number
+  /** Absolute safety floor for the resting amplitude (guards a flat/zero trace). */
+  amplitudeFloorAbsolute: number
+  /**
+   * While resting, the resting envelope adapts toward breathing that is a bit
+   * faster or deeper than calibration (e.g. ~24 bpm after a 15 bpm calibration).
+   */
+  restingAdaptAlpha: number
   depthThreshold: number
   recoverDepth: number
   baselineAlpha: number
@@ -16,9 +31,12 @@ export const DEFAULT_BLOW_CONFIG: BlowDetectorConfig = {
   emaAlpha: 0.38,
   velocityAlpha: 0.45,
   puffMaxDurationMs: 520,
-  deliberateMinDurationMs: 740,
+  deliberateMinDurationMs: 1100,
   velocityMultiplier: 1.85,
-  minDropVelocity: 1.15,
+  minDropVelocityPerAmplitude: 0.575,
+  amplitudeFloorFraction: 0.04,
+  amplitudeFloorAbsolute: 1e-4,
+  restingAdaptAlpha: 0.6,
   depthThreshold: 0.82,
   recoverDepth: 0.4,
   baselineAlpha: 0.012
@@ -56,6 +74,8 @@ export interface BlowDetectorState {
   blowEnergy: number
   lastBlowDurationMs: number
   lastBlowSteadiness: number
+  /** Steadiness of the blow in progress (or of the last blow once it ended). */
+  blowSteadiness: number
 }
 
 interface Sample {
@@ -104,10 +124,16 @@ export class BlowDetector {
   private blowStrengthCount = 0
   private lastBlowDurationMs = 0
   private lastBlowSteadiness = 1
+  private restingPeak = 0
+  private restMax = -Infinity
+  private restMin = Infinity
+  private restPrevSmoothed: number | null = null
+  private debug = readDebugFlag()
   private puffStarted = false
   private blowStarted = false
   private blowEnded = false
   private lastState: BlowDetectorState
+  private chest = 0
 
   constructor(config: Partial<BlowDetectorConfig> = {}) {
     this.config = { ...DEFAULT_BLOW_CONFIG, ...config }
@@ -135,6 +161,8 @@ export class BlowDetector {
     this.blowStrengthCount = 0
     this.lastBlowDurationMs = 0
     this.lastBlowSteadiness = 1
+    this.restingPeak = 0
+    this.resetRestTracking()
     this.puffStarted = false
     this.blowStarted = false
     this.blowEnded = false
@@ -151,10 +179,23 @@ export class BlowDetector {
     this.calibrated = true
     this.baseline = options.baseline
     this.smoothed = options.baseline
-    this.restingAmplitude = Math.max(options.restingAmplitude, 0.05)
-    this.restingDropVelocity = Math.max(options.restingDropVelocity, 0.2)
+    this.restingAmplitude = Math.max(options.restingAmplitude, this.config.amplitudeFloorAbsolute)
+    this.restingDropVelocity = Math.max(options.restingDropVelocity, 0)
+    this.restingPeak = Math.abs(options.baseline) + this.restingAmplitude
     this.exhaleSign = options.exhaleSign ?? -1
     this.phase = 'resting'
+    this.resetRestTracking()
+  }
+
+  /** Turn the debug readout on or off (also enabled by WISHCAKE_DEBUG=1 or ?debug=1). */
+  setDebug(enabled: boolean): void {
+    this.debug = enabled
+  }
+
+  private resetRestTracking(): void {
+    this.restMax = -Infinity
+    this.restMin = Infinity
+    this.restPrevSmoothed = null
   }
 
   update(tMs: number, chest: number): BlowDetectorState {
@@ -201,6 +242,7 @@ export class BlowDetector {
     this.samples.push({ tMs, chest })
     this.advancePhase(tMs, dt, dropVelocity, depth)
     const strength = this.continuousStrength(dropVelocity, Math.max(0, depth))
+    this.chest = chest
     if (this.phase === 'blowing') {
       this.blowEnergy += strength * dt
       this.blowStrengthSum += strength
@@ -220,13 +262,16 @@ export class BlowDetector {
     const mean = values.reduce((sum, v) => sum + v, 0) / values.length
     const min = Math.min(...values)
     const max = Math.max(...values)
-    const amplitude = Math.max(max - min, stddev(values) * 2.4, 0.08)
+    this.restingPeak = Math.max(Math.abs(min), Math.abs(max))
+    const amplitude = Math.max(
+      max - min,
+      stddev(values) * 2.4,
+      this.restingPeak * this.config.amplitudeFloorFraction,
+      this.config.amplitudeFloorAbsolute
+    )
     this.baseline = mean
     this.restingAmplitude = amplitude
-    this.restingDropVelocity = Math.max(
-      percentile(this.calibrationDrop, 0.92),
-      this.config.minDropVelocity * 0.45
-    )
+    this.restingDropVelocity = percentile(this.calibrationDrop, 0.92)
     // Resting traces that spend more time below the mean still count as
     // "down = exhale" unless the opposite excursion is clearly larger.
     const below = mean - min
@@ -234,13 +279,60 @@ export class BlowDetector {
     this.exhaleSign = below >= above * 0.82 ? -1 : 1
     this.calibrated = true
     this.phase = 'resting'
+    this.resetRestTracking()
+    if (this.debug) {
+      console.info(
+        '[wishcake debug] calibration',
+        JSON.stringify({
+          baseline: round4(this.baseline),
+          restingAmplitude: round4(this.restingAmplitude),
+          restingPeakToPeak: round4(max - min),
+          restingDropVelocity: round4(this.restingDropVelocity),
+          dropThreshold: round4(this.dropThreshold()),
+          exhaleSign: this.exhaleSign,
+          samples: values.length
+        })
+      )
+    }
   }
 
   private dropThreshold(): number {
     return Math.max(
       this.restingDropVelocity * this.config.velocityMultiplier,
-      this.config.minDropVelocity
+      this.restingAmplitude * this.config.minDropVelocityPerAmplitude
     )
+  }
+
+  /**
+   * Track one resting half-cycle. When the trace turns back up from an exhale,
+   * fold that breath's swing and peak exhale speed into the resting envelope.
+   */
+  private trackRestingBreath(): void {
+    const prev = this.restPrevSmoothed
+    this.restPrevSmoothed = this.smoothed
+    const rising = prev !== null && (this.smoothed - prev) * this.exhaleSign < 0
+    if (rising) this.finishRestingBreath()
+  }
+
+  /**
+   * A breath that did not become a deliberate blow counts as resting breathing.
+   * If it swung deeper or moved faster than the current resting envelope, grow
+   * the envelope toward it, so faster/deeper normal breathing does not keep
+   * looking like a blow. The envelope never shrinks below calibration.
+   */
+  private finishRestingBreath(): void {
+    const swing = this.restMax - this.restMin
+    this.restMax = -Infinity
+    this.restMin = Infinity
+    if (!(swing > 0) || swing < this.restingAmplitude * 0.3) return
+    const a = this.config.restingAdaptAlpha
+    if (swing > this.restingAmplitude) {
+      this.restingAmplitude += a * (swing - this.restingAmplitude)
+    }
+    // restingDropVelocity is intentionally not adapted: a short puff is a fast
+    // drop, and folding it in would raise the blow-start speed threshold so far
+    // that a real blow is missed. Depth (amplitude) adaptation handles deeper
+    // breathing; speed scales with amplitude through minDropVelocityPerAmplitude.
   }
 
   private continuousStrength(dropVelocity: number, depth: number): number {
@@ -252,11 +344,13 @@ export class BlowDetector {
 
   private advancePhase(tMs: number, dt: number, dropVelocity: number, depth: number): void {
     const fast = dropVelocity >= this.dropThreshold()
-    const deep = depth >= this.config.depthThreshold
     const holding = depth >= this.config.depthThreshold * 0.78
     const recovered = depth <= this.config.recoverDepth
 
     if (this.phase === 'resting' || this.phase === 'puff' || this.phase === 'recovering') {
+      this.restMax = Math.max(this.restMax, this.smoothed)
+      this.restMin = Math.min(this.restMin, this.smoothed)
+      this.trackRestingBreath()
       this.baseline =
         this.baseline + this.config.baselineAlpha * (this.smoothed - this.baseline)
       // A blow starts with a faster-than-resting drop. Depth confirms it afterwards.
@@ -273,6 +367,8 @@ export class BlowDetector {
     const duration = tMs - started
 
     if (this.phase === 'candidate') {
+      this.restMax = Math.max(this.restMax, this.smoothed)
+      this.restMin = Math.min(this.restMin, this.smoothed)
       if (holding && duration >= this.config.deliberateMinDurationMs) {
         this.phase = 'blowing'
         this.blowStarted = true
@@ -290,6 +386,7 @@ export class BlowDetector {
           this.phase = 'recovering'
         }
         this.eventStartMs = null
+        this.finishRestingBreath()
         return
       }
       // Still displaced, but the drop was too shallow to be a blow and the
@@ -298,7 +395,6 @@ export class BlowDetector {
         this.phase = 'recovering'
         this.eventStartMs = null
       }
-      void deep
       return
     }
 
@@ -310,8 +406,20 @@ export class BlowDetector {
         this.lastBlowDurationMs = duration
         this.lastBlowSteadiness = this.computeSteadiness()
         this.eventStartMs = null
+        if (this.debug) {
+          console.info(
+            '[wishcake debug] blow ended',
+            JSON.stringify({
+              durationMs: Math.round(duration),
+              peakDepth: round4(depth),
+              chest: round4(this.chest),
+              restingAmplitude: round4(this.restingAmplitude),
+              steadiness: round4(this.lastBlowSteadiness),
+              energy: round4(this.blowEnergy)
+            })
+          )
+        }
       }
-      void dt
     }
   }
 
@@ -354,7 +462,24 @@ export class BlowDetector {
       blowDurationMs: this.phase === 'blowing' ? eventDurationMs : this.lastBlowDurationMs,
       blowEnergy: this.blowEnergy,
       lastBlowDurationMs: this.lastBlowDurationMs,
-      lastBlowSteadiness: this.lastBlowSteadiness
+      lastBlowSteadiness: this.lastBlowSteadiness,
+      blowSteadiness: this.phase === 'blowing' ? this.computeSteadiness() : this.lastBlowSteadiness
     }
   }
+}
+
+function round4(value: number): number {
+  return Math.round(value * 10000) / 10000
+}
+
+function readDebugFlag(): boolean {
+  try {
+    const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
+    if (proc?.env?.WISHCAKE_DEBUG === '1') return true
+    const loc = (globalThis as { location?: { search?: string; hash?: string } }).location
+    if (loc && `${loc.search ?? ''}${loc.hash ?? ''}`.includes('debug=1')) return true
+  } catch {
+    // Debug output is optional.
+  }
+  return false
 }
