@@ -24,6 +24,20 @@ export interface BlowDetectorConfig {
   depthThreshold: number
   recoverDepth: number
   baselineAlpha: number
+  /**
+   * A slow, steady exhale may never reach the blow-start speed. It still counts
+   * once it goes clearly deeper than the deepest resting exhale so far and
+   * stays there for sustainedHoldMs.
+   */
+  sustainedMargin: number
+  sustainedHoldMs: number
+  /** Stop the baseline following the chest while it is deeper than this multiple of resting amplitude. */
+  baselineFreezeDepth: number
+  /**
+   * Longest extra calibration time while waiting to see a full resting breath
+   * (slow breathing). 3.2 s + 2.8 s still leaves time for a blow within 20 s.
+   */
+  calibrationMaxExtraMs: number
 }
 
 export const DEFAULT_BLOW_CONFIG: BlowDetectorConfig = {
@@ -39,7 +53,11 @@ export const DEFAULT_BLOW_CONFIG: BlowDetectorConfig = {
   restingAdaptAlpha: 0.6,
   depthThreshold: 0.82,
   recoverDepth: 0.4,
-  baselineAlpha: 0.012
+  baselineAlpha: 0.012,
+  sustainedMargin: 0.3,
+  sustainedHoldMs: 900,
+  baselineFreezeDepth: 0.7,
+  calibrationMaxExtraMs: 2800
 }
 
 export type BlowPhase =
@@ -134,6 +152,12 @@ export class BlowDetector {
   private blowEnded = false
   private lastState: BlowDetectorState
   private chest = 0
+  private calibrationSamples: Array<{ tMs: number; value: number; drop: number }> = []
+  private calibrationStartedMs: number | null = null
+  /** Index in calibrationSamples where a blow during extended calibration began. */
+  private calibrationBlowIndex: number | null = null
+  private deepestRestDepth = 0
+  private sustainStartMs: number | null = null
 
   constructor(config: Partial<BlowDetectorConfig> = {}) {
     this.config = { ...DEFAULT_BLOW_CONFIG, ...config }
@@ -144,6 +168,11 @@ export class BlowDetector {
     this.samples = []
     this.calibrationChest = []
     this.calibrationDrop = []
+    this.calibrationSamples = []
+    this.calibrationStartedMs = null
+    this.calibrationBlowIndex = null
+    this.deepestRestDepth = 0
+    this.sustainStartMs = null
     this.smoothed = 0
     this.velocity = 0
     this.baseline = 0
@@ -229,10 +258,34 @@ export class BlowDetector {
     if (!this.calibrated) {
       this.calibrationChest.push(this.smoothed)
       this.calibrationDrop.push(Math.abs(this.velocity))
-      const elapsed = tMs - (this.samples[0]?.tMs ?? tMs)
+      this.calibrationSamples.push({ tMs, value: this.smoothed, drop: Math.abs(this.velocity) })
+      if (this.calibrationStartedMs === null) this.calibrationStartedMs = this.samples[0]?.tMs ?? tMs
+      const elapsed = tMs - this.calibrationStartedMs
       this.samples.push({ tMs, chest })
       if (elapsed >= this.config.calibrationMs && this.calibrationChest.length >= 12) {
-        this.finishCalibration()
+        // Slow breathing: 3.2 s can be less than one breath, which
+        // underestimates the resting swing. Keep listening, up to a cap, until
+        // a full resting breath has been seen.
+        const inExtra = elapsed < this.config.calibrationMs + this.config.calibrationMaxExtraMs
+        const waiting = inExtra && !this.calibrationSawFullBreath()
+        if (!waiting) {
+          this.finishCalibration()
+        } else if (elapsed > this.config.calibrationMs && this.calibrationBlowIndex === null) {
+          const blowAt = this.extendedCalibrationBlowStart()
+          if (blowAt !== null) this.calibrationBlowIndex = blowAt
+        }
+        if (!this.calibrated && this.calibrationBlowIndex !== null) {
+          // A blow began while calibration was still waiting: learn resting
+          // breathing from before the blow, then judge this sample normally.
+          const before = this.calibrationSamples.slice(0, this.calibrationBlowIndex)
+          if (before.length >= 12) {
+            this.calibrationChest = before.map((c) => c.value)
+            this.calibrationDrop = before.map((c) => c.drop)
+          }
+          this.finishCalibration()
+          this.samples.push({ tMs, chest })
+          this.advancePhase(tMs, dt, dropVelocity, depth)
+        }
       }
       const strength = this.continuousStrength(dropVelocity, Math.max(0, depth))
       this.lastState = this.snapshot(tMs, chest, dropVelocity, Math.max(0, depth), strength)
@@ -255,6 +308,69 @@ export class BlowDetector {
 
   getState(): BlowDetectorState {
     return this.lastState
+  }
+
+  /** True once calibration has seen both a top and a bottom turn of the resting breath. */
+  private calibrationSawFullBreath(): boolean {
+    const v = this.calibrationSamples.map((s) => s.value)
+    if (v.length < 12) return false
+    const range = Math.max(...v) - Math.min(...v)
+    if (!(range > this.config.amplitudeFloorAbsolute)) return false
+    const swing = range * 0.35
+    let dir = 0
+    let hi = v[0]!
+    let lo = v[0]!
+    let tops = 0
+    let bottoms = 0
+    for (const x of v) {
+      if (x > hi) hi = x
+      if (x < lo) lo = x
+      if (dir >= 0 && hi - x >= swing) {
+        tops += 1
+        dir = -1
+        lo = x
+        continue
+      }
+      if (dir <= 0 && x - lo >= swing) {
+        bottoms += 1
+        dir = 1
+        hi = x
+      }
+    }
+    return tops >= 1 && bottoms >= 1
+  }
+
+  /**
+   * During extended calibration, detect a deliberate exhale: a fast drop that
+   * goes clearly past the deepest point seen so far. Returns the sample index
+   * where that drop began.
+   */
+  private extendedCalibrationBlowStart(): number | null {
+    const cs = this.calibrationSamples
+    const n = cs.length
+    if (n < 16) return null
+    const values = cs.map((c) => c.value)
+    const range = Math.max(...values) - Math.min(...values)
+    if (!(range > this.config.amplitudeFloorAbsolute)) return null
+    const recent = cs[n - 1]!
+    const windowStart = recent.tMs - 900
+    let startIdx = n - 1
+    while (startIdx > 0 && cs[startIdx - 1]!.tMs >= windowStart) startIdx -= 1
+    const from = cs[startIdx]!.value
+    const move = recent.value - from
+    // Direction of the drop is unknown before exhale sign is known; use the
+    // direction that goes beyond the earlier extremes.
+    const earlier = values.slice(0, startIdx)
+    if (earlier.length < 6) return null
+    const eMin = Math.min(...earlier)
+    const eMax = Math.max(...earlier)
+    const beyondLow = recent.value < eMin - range * 0.35
+    const beyondHigh = recent.value > eMax + range * 0.35
+    if (!beyondLow && !beyondHigh) return null
+    const speed = Math.abs(move) / Math.max(0.001, (recent.tMs - cs[startIdx]!.tMs) / 1000)
+    const typical = percentile(cs.map((c) => c.drop), 0.9)
+    if (speed < Math.max(typical * 1.6, range * 0.9)) return null
+    return startIdx
   }
 
   private finishCalibration(): void {
@@ -280,6 +396,8 @@ export class BlowDetector {
     this.calibrated = true
     this.phase = 'resting'
     this.resetRestTracking()
+    const exhaleExtreme = this.exhaleSign === -1 ? this.baseline - min : max - this.baseline
+    this.deepestRestDepth = Math.max(0, exhaleExtreme / this.restingAmplitude)
     if (this.debug) {
       console.info(
         '[wishcake debug] calibration',
@@ -351,13 +469,44 @@ export class BlowDetector {
       this.restMax = Math.max(this.restMax, this.smoothed)
       this.restMin = Math.min(this.restMin, this.smoothed)
       this.trackRestingBreath()
-      this.baseline =
-        this.baseline + this.config.baselineAlpha * (this.smoothed - this.baseline)
+      if (depth < this.config.baselineFreezeDepth) {
+        this.baseline =
+          this.baseline + this.config.baselineAlpha * (this.smoothed - this.baseline)
+      }
       // A blow starts with a faster-than-resting drop. Depth confirms it afterwards.
       if (fast && depth >= 0.28) {
         this.phase = 'candidate'
         this.eventStartMs = tMs
-      } else if (this.phase !== 'resting' && recovered) {
+        this.sustainStartMs = null
+        return
+      }
+      // Slow, steady blow: clearly deeper than any resting exhale so far, held.
+      const sustainedNeed = Math.max(
+        this.config.depthThreshold * 0.78,
+        this.deepestRestDepth + this.config.sustainedMargin
+      )
+      if (depth >= sustainedNeed) {
+        if (this.sustainStartMs === null) this.sustainStartMs = tMs
+        if (tMs - this.sustainStartMs >= this.config.sustainedHoldMs) {
+          this.phase = 'blowing'
+          this.blowStarted = true
+          this.eventStartMs = this.sustainStartMs
+          this.sustainStartMs = null
+          this.blowEnergy = 0
+          this.blowStrengthSum = 0
+          this.blowStrengthSq = 0
+          this.blowStrengthCount = 0
+          return
+        }
+      } else {
+        this.sustainStartMs = null
+        if (depth > this.deepestRestDepth) {
+          // Follow ordinary breathing quickly so a slow resting exhale is
+          // learned as resting before it can be held long enough to count.
+          this.deepestRestDepth += 0.1 * (depth - this.deepestRestDepth)
+        }
+      }
+      if (this.phase !== 'resting' && recovered) {
         this.phase = 'resting'
       }
       return

@@ -3,6 +3,12 @@ import { SmartSpectraSDK } from '@smartspectra/node-sdk/renderer'
 import { decodeMetrics } from '@smartspectra/node-sdk/messages'
 import type { SignalFrame } from '../../shared/types'
 import { MetricsAdapter } from '../../game/metricsAdapter'
+import {
+  CAMERA_SETTLE_MS,
+  openCamera,
+  restoreContinuousCamera,
+  stopStream
+} from './cameraControls'
 
 export interface LiveSessionHandlers {
   onFrames: (frames: SignalFrame[]) => void
@@ -11,13 +17,36 @@ export interface LiveSessionHandlers {
   onStream: (stream: MediaStream) => void
 }
 
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
 export class LiveSession {
   private sdk: SmartSpectraSDK | null = null
+  private stream: MediaStream | null = null
   private adapter = new MetricsAdapter()
+  /** Incremented on every start/stop so a start that was superseded cleans up after itself. */
+  private generation = 0
 
   async start(apiKey: string, handlers: LiveSessionHandlers): Promise<void> {
     await this.stop()
+    const gen = ++this.generation
     this.adapter.reset()
+
+    // Own the camera (as Twenty does) so a manual exposure lock left by an
+    // earlier SmartSpectra session can be undone before processing starts.
+    const stream = await openCamera((c) => navigator.mediaDevices.getUserMedia(c))
+    if (gen !== this.generation) {
+      stopStream(stream)
+      return
+    }
+    this.stream = stream
+    handlers.onStream(stream)
+    await restoreContinuousCamera(stream.getVideoTracks()[0])
+    await wait(CAMERA_SETTLE_MS)
+    if (gen !== this.generation) {
+      await this.releaseStream(stream)
+      return
+    }
+
     const sdk = new SmartSpectraSDK({
       apiKey,
       enableTelemetry: false,
@@ -30,7 +59,6 @@ export class LiveSession {
     })
     this.sdk = sdk
 
-    sdk.on('streamAvailable', (stream) => handlers.onStream(stream))
     sdk.on('validationStatus', (code, _ts, hint) => {
       handlers.onStatus(code, hint ?? '')
     })
@@ -43,17 +71,57 @@ export class LiveSession {
       handlers.onError(message)
     })
 
-    await sdk.start()
+    try {
+      sdk.useMediaStream(stream)
+      await sdk.start()
+    } catch (err) {
+      if (gen === this.generation) await this.stop()
+      throw err
+    }
+    if (gen !== this.generation) {
+      // stop() already ran for this generation's replacement; make sure this SDK is gone.
+      try {
+        await sdk.stop()
+      } catch {
+        // already stopped
+      }
+      try {
+        sdk.destroy()
+      } catch {
+        // already destroyed
+      }
+    }
+  }
+
+  private async releaseStream(stream: MediaStream): Promise<void> {
+    await restoreContinuousCamera(stream.getVideoTracks()[0])
+    stopStream(stream)
+    if (this.stream === stream) this.stream = null
   }
 
   async stop(): Promise<void> {
-    if (!this.sdk) return
-    try {
-      await this.sdk.stop()
-    } catch {
-      // Session may already be idle.
-    }
-    this.sdk.destroy()
+    this.generation += 1
+    const sdk = this.sdk
+    const stream = this.stream
     this.sdk = null
+    // Restore automatic camera controls before the SDK and the camera go away.
+    if (stream) await restoreContinuousCamera(stream.getVideoTracks()[0])
+    if (sdk) {
+      try {
+        await sdk.stop()
+      } catch {
+        // Session may already be idle.
+      }
+      try {
+        sdk.destroy()
+      } catch {
+        // already destroyed
+      }
+    }
+    // The SDK never stops a host-supplied stream, so Wishcake releases it.
+    if (stream) {
+      stopStream(stream)
+      if (this.stream === stream) this.stream = null
+    }
   }
 }

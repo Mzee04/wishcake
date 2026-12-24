@@ -9,7 +9,7 @@
 export function cameraStatusText(code: number, hint: string): string {
   switch (code) {
     case 0:
-      return 'Camera ready · sit comfortably and blow toward the cake'
+      return 'Camera ready · breathe normally for a few seconds, then blow toward the cake'
     case 1:
       return 'Camera: no face found. Sit facing the camera.'
     case 2:

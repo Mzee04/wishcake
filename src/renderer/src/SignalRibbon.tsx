@@ -45,13 +45,27 @@ export function SignalRibbon({ chest, pulse, blowStrength, modeLabel }: RibbonPr
       const halfBand = Math.max(4, (bottom - top) / 2 - 2)
 
       drawWave(ctx, chest, w, mid, halfBand * 0.85, '#ffbf69')
-      drawWave(ctx, pulse, w, mid, halfBand, 'rgba(255, 120, 140, 0.7)')
+      // Until a pulse waveform actually arrives, the pulse history is all
+      // zeros. Drawing that as a min/max-normalized line pinned it flat to the
+      // bottom and looked like a broken signal. Show a quiet centred line instead.
+      const pulseLive = pulse.length >= 2 && Math.max(...pulse) - Math.min(...pulse) > 1e-6
+      if (pulseLive) {
+        drawWave(ctx, pulse, w, mid, halfBand, 'rgba(255, 120, 140, 0.7)')
+      } else if (pulse.length >= 2) {
+        ctx.beginPath()
+        ctx.strokeStyle = 'rgba(255, 120, 140, 0.28)'
+        ctx.lineWidth = 1.2
+        ctx.moveTo(0, mid)
+        ctx.lineTo(w, mid)
+        ctx.stroke()
+      }
 
       ctx.fillStyle = 'rgba(255, 236, 210, 0.8)'
       ctx.font = '12px Georgia, serif'
       ctx.fillText('Breath', 12, 15)
       ctx.fillStyle = 'rgba(255, 170, 180, 0.8)'
-      ctx.fillText('Pulse', 68, 15)
+      const pulseSeen = pulse.length >= 2 && Math.max(...pulse) - Math.min(...pulse) > 1e-6
+      ctx.fillText(pulseSeen || pulse.length < 2 ? 'Pulse' : 'Pulse · waiting for waveform', 68, 15)
       ctx.fillStyle = 'rgba(255, 236, 210, 0.7)'
       ctx.fillText(modeLabel, w - 12 - ctx.measureText(modeLabel).width, 15)
 

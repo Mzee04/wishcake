@@ -272,7 +272,22 @@ export function App() {
     sessionRef.current.retryLevel()
     sceneRef.current.reset()
     setSnap(sessionRef.current.snapshot())
-    if (modeRef.current === 'sample') startSample()
+    if (modeRef.current === 'sample') {
+      startSample()
+      return
+    }
+    if (modeRef.current === 'live') {
+      // Restart SmartSpectra itself, so Retry recovers a session that errored,
+      // stalled, or lost the camera, and starts a fresh resting calibration.
+      chestHist.current = []
+      pulseHist.current = []
+      pulseStatsRef.current = { count: 0, span: 0 }
+      setChest([])
+      setPulse([])
+      lastOutRef.current = 0
+      lastPhaseRef.current = 'calibration'
+      void startLive()
+    }
   }
 
   const clearKey = async () => {
