@@ -19,6 +19,8 @@ export interface SignalFrame {
   pulse: number
   pulseRate: number
   landmarks: Point2[] | null
+  /** New pulse-trace samples that arrived with this frame (live mode only). */
+  pulseSamples?: number[]
 }
 
 export interface RoundStats {

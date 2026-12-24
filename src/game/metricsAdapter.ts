@@ -52,6 +52,9 @@ export class MetricsAdapter {
   private lastPulseRate = 0
   private lastLandmarks: Point2[] | null = null
   private originUs: number | null = null
+  private lastPulseTs = -1
+  /** Pulse-trace samples not yet handed to a frame (kept if a packet has no frames). */
+  private pendingPulse: number[] = []
 
   reset(): void {
     this.lastChestTs = -1
@@ -60,6 +63,8 @@ export class MetricsAdapter {
     this.lastPulseRate = 0
     this.lastLandmarks = null
     this.originUs = null
+    this.lastPulseTs = -1
+    this.pendingPulse = []
   }
 
   ingest(metrics: unknown, packetTimestampUs: number): SignalFrame[] {
@@ -77,6 +82,18 @@ export class MetricsAdapter {
     if (rate !== null) this.lastPulseRate = rate
     const latestLandmarks = toLandmarks(landmarkSeries[landmarkSeries.length - 1])
     if (latestLandmarks) this.lastLandmarks = latestLandmarks
+
+    // Keep every new pulse-trace sample, not just the last one in the packet, so
+    // the pulse waveform is drawn at its native rate even when packets batch samples.
+    for (const sample of pulseSeries) {
+      if (typeof sample.value !== 'number') continue
+      const stamp = tsOf(sample)
+      if (stamp > 0) {
+        if (stamp <= this.lastPulseTs) continue
+        this.lastPulseTs = stamp
+      }
+      this.pendingPulse.push(sample.value)
+    }
 
     const frames: SignalFrame[] = []
     for (const sample of chestSeries) {
@@ -103,6 +120,11 @@ export class MetricsAdapter {
         pulseRate: this.lastPulseRate,
         landmarks: this.lastLandmarks
       })
+    }
+    const first = frames[0]
+    if (first && this.pendingPulse.length > 0) {
+      first.pulseSamples = this.pendingPulse
+      this.pendingPulse = []
     }
     return frames
   }

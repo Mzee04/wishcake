@@ -6,7 +6,7 @@ import { MetricsAdapter } from '../../game/metricsAdapter'
 
 export interface LiveSessionHandlers {
   onFrames: (frames: SignalFrame[]) => void
-  onStatus: (hint: string) => void
+  onStatus: (code: number, hint: string) => void
   onError: (message: string) => void
   onStream: (stream: MediaStream) => void
 }
@@ -31,8 +31,8 @@ export class LiveSession {
     this.sdk = sdk
 
     sdk.on('streamAvailable', (stream) => handlers.onStream(stream))
-    sdk.on('validationStatus', (_code, _ts, hint) => {
-      if (hint) handlers.onStatus(hint)
+    sdk.on('validationStatus', (code, _ts, hint) => {
+      handlers.onStatus(code, hint ?? '')
     })
     sdk.on('metrics', (buf, timestampUs) => {
       const metrics = decodeMetrics(buf)

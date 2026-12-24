@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { app, BrowserWindow, ipcMain, session, shell } from 'electron'
+import { app, BrowserWindow, ipcMain, screen, session, shell } from 'electron'
 import { bindSmartSpectraIpc } from '@smartspectra/node-sdk/main'
 import { envApiKey, readSettings, writeSettings } from './settings'
 
@@ -17,11 +17,16 @@ function preloadPath(): string {
 }
 
 function createWindow(): BrowserWindow {
+  // Fit inside the display's work area so nothing (Retry button, webcam preview,
+  // signal strip) is pushed off-screen on smaller laptop displays.
+  const work = screen.getPrimaryDisplay().workAreaSize
+  const width = Math.max(800, Math.min(1280, work.width - 16))
+  const height = Math.max(560, Math.min(840, work.height - 16))
   const win = new BrowserWindow({
-    width: 1280,
-    height: 840,
-    minWidth: 1024,
-    minHeight: 700,
+    width,
+    height,
+    minWidth: Math.min(960, width),
+    minHeight: Math.min(620, height),
     backgroundColor: '#140c09',
     title: 'Wishcake',
     autoHideMenuBar: true,

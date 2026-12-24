@@ -6,6 +6,7 @@ import { JUDGE_SAMPLE_RECORDING, SAMPLE_RECORDING_LABEL } from '../../game/sampl
 import { LEVELS, levelAt } from '../../game/levels'
 import { CakeAudio } from './audio'
 import { LiveSession } from './liveSession'
+import { cameraStatusText } from './cameraStatus'
 import { CakeScene } from './scene'
 import { SignalRibbon } from './SignalRibbon'
 
@@ -31,12 +32,15 @@ export function App() {
   const lastOutRef = useRef(0)
   const chestHist = useRef<number[]>([])
   const pulseHist = useRef<number[]>([])
+  /** Live pulse diagnostics for ?debug=1: samples seen and their spread. */
+  const pulseStatsRef = useRef({ count: 0, span: 0 })
 
   const [boot, setBoot] = useState<BootstrapState | null>(null)
   const [snap, setSnap] = useState<GameSnapshot>(sessionRef.current.snapshot())
   const [mode, setMode] = useState<PlayMode | null>(null)
   const [apiKeyDraft, setApiKeyDraft] = useState('')
   const [status, setStatus] = useState('Waiting for consent.')
+  const [validationCode, setValidationCode] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [muted, setMuted] = useState(false)
   const [chest, setChest] = useState<number[]>([])
@@ -101,7 +105,13 @@ export function App() {
   const ingest = (frame: SignalFrame) => {
     lastPulseRef.current = { pulse: frame.pulse, pulseRate: frame.pulseRate || 72 }
     chestHist.current = [...chestHist.current, frame.chest].slice(-HISTORY)
-    pulseHist.current = [...pulseHist.current, frame.pulse].slice(-HISTORY)
+    // Live packets can carry several pulse-trace samples; draw all of them.
+    const pulseAdds = frame.pulseSamples && frame.pulseSamples.length > 0 ? frame.pulseSamples : [frame.pulse]
+    pulseHist.current = [...pulseHist.current, ...pulseAdds].slice(-HISTORY)
+    if (frame.pulseSamples) pulseStatsRef.current.count += frame.pulseSamples.length
+    if (pulseHist.current.length > 1) {
+      pulseStatsRef.current.span = Math.max(...pulseHist.current) - Math.min(...pulseHist.current)
+    }
     const next = sessionRef.current.ingest(frame)
     setSnap(next)
     setChest(chestHist.current)
@@ -176,8 +186,11 @@ export function App() {
           if (liveGen !== liveGenRef.current || modeRef.current !== 'live') return
           for (const frame of frames) ingest(frame)
         },
-        onStatus: (hint) => {
-          if (liveGen === liveGenRef.current && modeRef.current === 'live') setStatus(hint)
+        onStatus: (code, hint) => {
+          if (liveGen === liveGenRef.current && modeRef.current === 'live') {
+            setStatus(cameraStatusText(code, hint))
+            setValidationCode(code)
+          }
         },
         onError: (message) => {
           if (liveGen === liveGenRef.current && modeRef.current === 'live') setError(message)
@@ -330,7 +343,13 @@ export function App() {
           <p>{snap.hint}</p>
         </div>
         {(status || error) && mode && !showConsent && (
-          <div className="banner">{error ?? status}</div>
+          <div
+            className={`status-line${error ? ' error' : ''}`}
+            role="status"
+            aria-live="polite"
+          >
+            {error ?? status}
+          </div>
         )}
 
         {sampleStuck && (
@@ -352,7 +371,10 @@ export function App() {
           <div className="debug-readout">
             debug · resting amplitude {snap.blow.restingAmplitude.toFixed(4)} · resting drop vel{' '}
             {snap.blow.restingDropVelocity.toFixed(4)} · chest {snap.blow.chest.toFixed(4)} · depth{' '}
-            {snap.blow.depth.toFixed(2)} · calibrated {String(snap.blow.calibrated)}
+            {snap.blow.depth.toFixed(2)} · calibrated {String(snap.blow.calibrated)} · phase{' '}
+            {snap.blow.phase} · exhale sign {snap.blow.exhaleSign} · strength{' '}
+            {snap.blow.blowStrength.toFixed(2)} · validation {validationCode ?? '—'} · pulse samples{' '}
+            {pulseStatsRef.current.count} · pulse span {pulseStatsRef.current.span.toFixed(4)}
           </div>
         )}
 
