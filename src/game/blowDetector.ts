@@ -47,6 +47,14 @@ export interface BlowDetectorConfig {
   deepBlowDepth: number
   /** restingAmplitude never adapts above this multiple of its calibrated value. */
   amplitudeAdaptCap: number
+  /**
+   * Pin which trace direction is an exhale. The polarity of the SDK chest trace
+   * is fixed, so calibration must not guess it: a pause at the end of a normal
+   * exhale skews the calibration window and made the guess pick +1 in some
+   * start phases, after which no blow could register. Set null to restore the
+   * old auto-detect, or 1 for a trace that rises on exhale.
+   */
+  fixedExhaleSign: -1 | 1 | null
 }
 
 export const DEFAULT_BLOW_CONFIG: BlowDetectorConfig = {
@@ -69,7 +77,8 @@ export const DEFAULT_BLOW_CONFIG: BlowDetectorConfig = {
   calibrationMaxExtraMs: 2800,
   deliberateHoldMs: 750,
   deepBlowDepth: 1.0,
-  amplitudeAdaptCap: 1.5
+  amplitudeAdaptCap: 1.5,
+  fixedExhaleSign: -1
 }
 
 export type BlowPhase =
@@ -339,7 +348,10 @@ export class BlowDetector {
             this.calibrationDrop = before.map((c) => c.drop)
           }
           this.finishCalibration()
-          if (held.sign !== this.exhaleSign) this.exhaleSign = held.sign
+          // A pinned polarity is never overridden by a blow seen during calibration.
+          if (this.config.fixedExhaleSign === null && held.sign !== this.exhaleSign) {
+            this.exhaleSign = held.sign
+          }
           this.pendingBlowFromCalibration = true
         } else if (!waiting) {
           this.finishCalibration()
@@ -560,7 +572,7 @@ export class BlowDetector {
     // "down = exhale" unless the opposite excursion is clearly larger.
     const below = mean - min
     const above = max - mean
-    this.exhaleSign = below >= above * 0.82 ? -1 : 1
+    this.exhaleSign = this.config.fixedExhaleSign ?? (below >= above * 0.82 ? -1 : 1)
     this.calibrated = true
     this.phase = 'resting'
     this.resetRestTracking()
@@ -720,7 +732,10 @@ export class BlowDetector {
           this.phase = 'recovering'
         }
         this.eventStartMs = null
-        this.finishRestingBreath()
+        // A failed attempt must not feed the resting envelope: folding its swing
+        // in grew restingAmplitude, so the next blow attempt was harder. Drop the
+        // tracked swing instead, so the turn back up afterwards cannot fold it in.
+        this.resetRestTracking()
         return
       }
       // Still displaced, but the drop was too shallow to be a blow and the
@@ -728,6 +743,8 @@ export class BlowDetector {
       if (!holding && !fast && duration > this.config.puffMaxDurationMs) {
         this.phase = 'recovering'
         this.eventStartMs = null
+        // Aborted candidate: same as a recovered one, do not learn it as resting.
+        this.resetRestTracking()
       }
       return
     }
