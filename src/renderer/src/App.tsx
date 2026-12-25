@@ -34,6 +34,8 @@ export function App() {
   const pulseHist = useRef<number[]>([])
   /** Live pulse diagnostics for ?debug=1: samples seen and their spread. */
   const pulseStatsRef = useRef({ count: 0, span: 0 })
+  /** Live smile diagnostics for ?debug=1: landmark count and latest smile score. */
+  const landmarkCountRef = useRef(0)
 
   const [boot, setBoot] = useState<BootstrapState | null>(null)
   const [snap, setSnap] = useState<GameSnapshot>(sessionRef.current.snapshot())
@@ -48,6 +50,8 @@ export function App() {
   const [showConsent, setShowConsent] = useState(true)
   const [sampleEnded, setSampleEnded] = useState(false)
   const [keyNote, setKeyNote] = useState<string | null>(null)
+  /** True after ~6 s waiting for a held smile: offer Space as a fallback. */
+  const [smileFallback, setSmileFallback] = useState(false)
   const debug = useMemo(() => {
     const q = window.location.search + window.location.hash
     return q.includes('debug=1')
@@ -103,6 +107,7 @@ export function App() {
   }, [])
 
   const ingest = (frame: SignalFrame) => {
+    if (frame.landmarks) landmarkCountRef.current = frame.landmarks.length
     lastPulseRef.current = { pulse: frame.pulse, pulseRate: frame.pulseRate || 72 }
     chestHist.current = [...chestHist.current, frame.chest].slice(-HISTORY)
     // Live packets can carry several pulse-trace samples; draw all of them.
@@ -243,6 +248,32 @@ export function App() {
     }
   }
 
+  useEffect(() => {
+    if (snap.phase !== 'smile') {
+      setSmileFallback(false)
+      return
+    }
+    const id = window.setTimeout(() => setSmileFallback(true), 6000)
+    return () => window.clearTimeout(id)
+  }, [snap.phase])
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.code !== 'Space' && event.key !== ' ') return
+      if (event.repeat || showConsent) return
+      const target = event.target as HTMLElement | null
+      if (target && (target.tagName === 'BUTTON' || target.tagName === 'INPUT')) return
+      if (!sessionRef.current.grantWishFallback()) return
+      event.preventDefault()
+      const next = sessionRef.current.snapshot()
+      setSnap(next)
+      if (lastPhaseRef.current !== 'wishGranted') audioRef.current.chime()
+      lastPhaseRef.current = next.phase
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [showConsent])
+
   const toggleMute = async () => {
     const next = !muted
     setMuted(next)
@@ -288,6 +319,33 @@ export function App() {
       lastPhaseRef.current = 'calibration'
       void startLive()
     }
+  }
+
+  /**
+   * Stop camera: release the webcam and stop SmartSpectra, then go back to the
+   * consent / start screen so the player can pick a mode again.
+   */
+  const stopCamera = async () => {
+    cancelSampleLoop()
+    modeRef.current = null
+    await stopLive()
+    audioRef.current.setBlow(0, 0)
+    sessionRef.current = new GameSession()
+    sceneRef.current.reset()
+    lastOutRef.current = 0
+    lastPhaseRef.current = 'calibration'
+    chestHist.current = []
+    pulseHist.current = []
+    pulseStatsRef.current = { count: 0, span: 0 }
+    setChest([])
+    setPulse([])
+    setMode(null)
+    setError(null)
+    setValidationCode(null)
+    setSampleEnded(false)
+    setStatus('Camera stopped. Choose Live Webcam Mode or Play Sample Recording.')
+    setSnap(sessionRef.current.snapshot())
+    setShowConsent(true)
   }
 
   const clearKey = async () => {
@@ -339,6 +397,11 @@ export function App() {
               {mode === 'sample' ? 'Replay sample' : 'Retry'}
             </button>
           )}
+          {mode === 'live' && (
+            <button className="ghost" onClick={() => void stopCamera()}>
+              Stop camera
+            </button>
+          )}
           <button className="ghost" onClick={() => setShowConsent(true)}>
             Consent
           </button>
@@ -356,6 +419,9 @@ export function App() {
         <div className="hud">
           <h2>{level.name}</h2>
           <p>{snap.hint}</p>
+          {snap.phase === 'smile' && smileFallback && (
+            <p className="smile-fallback">Press Space to make a wish</p>
+          )}
         </div>
         {(status || error) && mode && !showConsent && (
           <div
@@ -389,7 +455,9 @@ export function App() {
             {snap.blow.depth.toFixed(2)} · calibrated {String(snap.blow.calibrated)} · phase{' '}
             {snap.blow.phase} · exhale sign {snap.blow.exhaleSign} · strength{' '}
             {snap.blow.blowStrength.toFixed(2)} · validation {validationCode ?? '—'} · pulse samples{' '}
-            {pulseStatsRef.current.count} · pulse span {pulseStatsRef.current.span.toFixed(4)}
+            {pulseStatsRef.current.count} · pulse span {pulseStatsRef.current.span.toFixed(4)} · landmarks{' '}
+            {landmarkCountRef.current} · smile score{' '}
+            {snap.smile.features ? snap.smile.features.score.toFixed(2) : '—'}
           </div>
         )}
 
@@ -405,6 +473,14 @@ export function App() {
                 recordings. SDK telemetry is off: Wishcake sets
                 <code> enableTelemetry: false</code>, so the SDK sends no session summaries or
                 device-readiness reports.
+              </p>
+              <p>
+                During a live session, Presage&apos;s SDK automatically sends a few measured vitals,
+                such as pulse rate, breathing rate, and HRV, to Presage, which forwards them to an
+                AI model for a short &quot;vitals check-in&quot; (about 15 seconds in, then every 60
+                seconds). This happens even with <code>enableTelemetry: false</code>, which only
+                turns off the SDK&apos;s telemetry. Wishcake never requests, displays, or stores
+                those replies, and no video frames or face images are uploaded.
               </p>
               <ul>
                 <li>Chest / breathing trace moves the candle flames continuously.</li>
@@ -431,6 +507,18 @@ export function App() {
                 )}
               </div>
               {keyNote && <p className="key-note">{keyNote}</p>}
+              {mode !== null && (
+                <div className="footer-actions consent-close">
+                  <button className="ghost" onClick={() => setShowConsent(false)}>
+                    Close
+                  </button>
+                  {mode === 'live' && (
+                    <button className="ghost" onClick={() => void stopCamera()}>
+                      Stop camera
+                    </button>
+                  )}
+                </div>
+              )}
               <div className="choices">
                 <button className="choice" onClick={() => void begin('live')} disabled={!keyReady}>
                   <strong>Live Webcam Mode</strong>

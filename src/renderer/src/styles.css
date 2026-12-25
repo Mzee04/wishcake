@@ -104,6 +104,7 @@ button, input { font: inherit; }
 }
 .hud h2 { margin: 0 0 6px; font-size: 18px; }
 .hud p { margin: 0; color: var(--muted); line-height: 1.4; }
+.hud .smile-fallback { margin-top: 6px; font-size: 13px; color: rgba(246, 230, 208, 0.62); }
 
 .preview {
   position: absolute;
@@ -164,6 +165,7 @@ button, input { font: inherit; }
 }
 .stat b { display: block; font-size: 20px; color: var(--gold); }
 .footer-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.consent-close { margin: 4px 0 12px; }
 
 .ribbon {
   padding: 8px 18px 14px;
@@ -175,14 +177,17 @@ button, input { font: inherit; }
   border: 1px solid var(--line);
 }
 
-/* Passive status line (camera feedback). Deliberately not pill/button shaped. */
+/* Passive status line (camera feedback). A subtle dark pill keeps it legible over the pale cake. */
 .status-line {
   position: absolute;
   left: 50%;
   bottom: 12px;
   transform: translateX(-50%);
   max-width: min(640px, calc(100% - 32px));
-  padding: 2px 10px;
+  width: max-content;
+  padding: 4px 12px;
+  background: rgba(15, 10, 8, 0.72);
+  border-radius: 999px;
   color: rgba(246, 230, 208, 0.78);
   font-size: 14px;
   text-align: center;

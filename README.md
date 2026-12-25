@@ -2,7 +2,7 @@
 
 Blow out your birthday candles with one real long breath out — powered by the Presage SmartSpectra Node SDK (`@smartspectra/node-sdk`).
 
-Wishcake is an Electron desktop game for the **Presage SmartSpectra SDK Challenge: Round Two**. Live chest motion leans and flickers the flames, a deliberate sustained exhale puts candles out one by one, pulse adds a heartbeat glow, and a held smile (from facial landmarks) grants the wish.
+Wishcake is an Electron desktop game for the **Presage SmartSpectra SDK Challenge: Round Two**. Live chest motion leans and flickers the flames, a deliberate sustained exhale puts candles out (one by one from the five-candle cake onward; on the first 3-candle cake all three go out within about 0.2 s of a confirmed blow), a cosmetic pulse glow beats at your pulse rate, and a held smile (from facial landmarks) grants the wish.
 
 ## What you need
 
@@ -25,12 +25,23 @@ export SMARTSPECTRA_API_KEY=your_key_here
 npm run dev
 ```
 
-You can also paste the key on the consent screen. It is stored only in the local app settings file on this computer.
+On Windows PowerShell:
+
+```powershell
+$env:SMARTSPECTRA_API_KEY="your_key_here"
+npm run dev
+```
+
+You can also paste the key on the consent screen. A pasted key is saved in plain text in `wishcake-settings.json` (mode `0600`) inside Electron's `userData` directory, and **Clear API key** removes it.
+
+Live Webcam Mode runs on Apple Silicon macOS, Linux, or Windows. Intel Macs are not supported for Live Webcam Mode, but they can still play Sample Recording (Replay).
+
+Use **Stop camera** in the top bar to release the webcam and return to the start screen. If you open **Consent** during a session, **Close** takes you back to the game.
 
 Sit the laptop on a stable surface, light your face evenly, keep one face and your upper chest in frame, and breathe normally during the short calibration. Then:
 
 1. A short puff makes the flames dip and recover.
-2. A long, steady blow puts candles out one by one.
+2. A long blow puts candles out (one by one from five candles onward). How steady the breath is only affects the steadiness score on the result card.
 3. After the last candle, hold a genuine smile to make a wish.
 
 Levels: 3 → 5 → 7 → 10 candles, then **One Breath Challenge**.
@@ -43,7 +54,7 @@ On the consent screen choose **Play Sample Recording**. The UI labels this mode 
 2. A long deliberate exhale (candles go out one by one)
 3. A post-blow held smile (**Make a wish**)
 
-Judges can watch the whole physics + blow detector + smile trigger in about 10 seconds without a webcam or API key. Live Webcam remains the primary mode.
+Judges can watch the whole physics + blow detector + smile trigger in about 11.5 seconds without a webcam or API key. Live Webcam remains the primary mode.
 
 ## Scripts
 
@@ -86,19 +97,20 @@ Requested SmartSpectra metrics:
 
 Wishcake does **not** request or use blink or talking flags.
 
+The camera auto-exposure reset helper (`src/renderer/src/cameraControls.ts`) is ported from our earlier November project, Twenty.
+
+
 ## Consent and Data Handling
 
-- The camera does **not** start until you accept the first-run consent screen and choose Live Webcam Mode.
+- The camera does **not** start until you accept the first-run consent screen and choose Live Webcam Mode. **Stop camera** releases the webcam and returns to the start screen.
 - SmartSpectra computes its metrics on this device from the camera frames: the chest breathing trace, pulse rate, arterial pressure (pulse) waveform, and facial landmarks.
-- To start Live Webcam Mode, the SDK contacts Presage over the internet to validate your API key and subscription (Presage describes this as gating). Per Presage's SDK documentation, metric computation always runs locally; a network connection is required for that key/subscription check.
+- To start Live Webcam Mode, the SDK contacts Presage over the internet to authenticate your API key, so Live Webcam Mode needs a connection. Presage notes that authenticated SDK requests can be associated with an account, even with telemetry off.
 - Wishcake constructs the SDK with **`enableTelemetry: false`**. Default SDK telemetry (aggregate session summaries and device-readiness reports) is opted out; Presage states that when telemetry is disabled, the SDK starts no telemetry session and transmits nothing.
+- **Automatic AI vitals check-in.** Separate from telemetry, [Presage's LLM Insights documentation](https://presagetech.com/docs/smartspectra-sdk/llm-insights) says that during a live session the SDK automatically sends a few measured values (such as pulse rate, breathing rate, and HRV) to Presage, which forwards them to an AI model for a short vitals check-in (about 15 seconds in, then every 60 seconds). `enableTelemetry: false` does not turn this off. Wishcake never requests, shows, or stores the replies, and no raw video or face images are sent.
 - Raw video frames stay in local memory for on-device measurement and an optional on-screen preview. Frames are **not uploaded**. Wishcake does **not** store recordings.
-- An API key, if you paste one, is saved only in the local Electron user-data settings file. The `SMARTSPECTRA_API_KEY` environment variable is also read locally.
-- Sample Recording Mode never opens the camera and never needs a key.
-- Wishcake does not call SmartSpectra LLM Insights.
-- No account, no cloud save, no analytics from Wishcake itself.
-
-Presage still authenticates Live Webcam sessions with your API key so the SDK can run, which needs an internet connection. That authentication is between the SDK and Presage; it is not a Wishcake upload of video or vitals. Sample Recording Mode makes no SDK calls.
+- An API key, if you paste one, is saved in plain text in `wishcake-settings.json` (mode `0600`) inside Electron's `userData` directory, next to two preferences (consent given, muted). They stay there until removed: **Clear API key** deletes the saved key, and deleting `wishcake-settings.json` removes everything Wishcake stored. The `SMARTSPECTRA_API_KEY` environment variable is also read locally.
+- Sample Recording Mode never opens the camera and never needs a key or the SDK.
+- Wishcake does not call SmartSpectra LLM Insights itself and has no accounts, cloud saves, or analytics of its own.
 
 ## Limits
 
@@ -108,7 +120,7 @@ Presage still authenticates Live Webcam sessions with your API key so the SDK ca
 - Landmark smile detection needs a frontal face. Extreme head turns, occlusion, or too few landmarks will not grant the wish.
 - Sample Recording Mode replays authored traces. It demonstrates the detector and scene; it is not a substitute for a live camera measurement.
 - Pulse glow is cosmetic. Wishcake does not display a medical dashboard or claim a clinical heart rate.
-- Native SmartSpectra runtimes ship for `darwin-arm64`, `linux-x64`, `linux-arm64`, and `win32-x64` (glibc 2.35+ on Linux).
+- Native SmartSpectra runtimes ship for `darwin-arm64`, `linux-x64`, `linux-arm64`, and `win32-x64` (glibc 2.35+ on Linux). Intel Macs (`darwin-x64`) are not supported for Live Webcam Mode; Sample Recording (Replay) still works there.
 
 ## Tests
 

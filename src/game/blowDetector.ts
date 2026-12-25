@@ -119,11 +119,6 @@ export interface BlowDetectorState {
   blowSteadiness: number
 }
 
-interface Sample {
-  tMs: number
-  chest: number
-}
-
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
 }
@@ -145,7 +140,6 @@ function stddev(values: number[]): number {
 
 export class BlowDetector {
   readonly config: BlowDetectorConfig
-  private samples: Sample[] = []
   private calibrationChest: number[] = []
   private calibrationDrop: number[] = []
   private smoothed = 0
@@ -197,7 +191,6 @@ export class BlowDetector {
   }
 
   reset(): void {
-    this.samples = []
     this.calibrationChest = []
     this.calibrationDrop = []
     this.calibrationSamples = []
@@ -277,7 +270,9 @@ export class BlowDetector {
       this.lastT = tMs
       this.lastSmoothed = chest
       this.calibrationChest.push(chest)
-      this.samples.push({ tMs, chest })
+      // Remember when this session's first frame arrived. Only this timestamp is
+      // needed later, so no per-frame history is kept (nothing grows over time).
+      if (this.calibrationStartedMs === null) this.calibrationStartedMs = tMs
       this.lastState = this.snapshot(tMs, chest, 0, 0, 0)
       return this.lastState
     }
@@ -298,9 +293,8 @@ export class BlowDetector {
       this.calibrationChest.push(this.smoothed)
       this.calibrationDrop.push(Math.abs(this.velocity))
       this.calibrationSamples.push({ tMs, value: this.smoothed, drop: Math.abs(this.velocity) })
-      if (this.calibrationStartedMs === null) this.calibrationStartedMs = this.samples[0]?.tMs ?? tMs
+      if (this.calibrationStartedMs === null) this.calibrationStartedMs = tMs
       const elapsed = tMs - this.calibrationStartedMs
-      this.samples.push({ tMs, chest })
       // Notice a held blow early and remember it: later the reference window
       // slides into the blow and the same check can no longer see it.
       if (
@@ -380,7 +374,6 @@ export class BlowDetector {
       return this.lastState
     }
 
-    this.samples.push({ tMs, chest })
     this.advancePhase(tMs, dt, dropVelocity, depth)
     const strength = this.continuousStrength(dropVelocity, Math.max(0, depth))
     this.chest = chest

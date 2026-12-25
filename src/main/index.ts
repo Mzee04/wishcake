@@ -1,11 +1,30 @@
 import { existsSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, ipcMain, screen, session, shell } from 'electron'
 import { bindSmartSpectraIpc } from '@smartspectra/node-sdk/main'
 import { envApiKey, readSettings, writeSettings } from './settings'
 
 const mainDir = dirname(fileURLToPath(import.meta.url))
+
+/**
+ * True when a top-level navigation stays inside the app: the same origin as
+ * ELECTRON_RENDERER_URL during development, or the packaged renderer HTML file.
+ * Hash and query changes on that page are allowed.
+ */
+export function isAppNavigation(target: string, rendererFile: string): boolean {
+  try {
+    const url = new URL(target)
+    const devUrl = process.env.ELECTRON_RENDERER_URL
+    if (devUrl) {
+      return url.origin === new URL(devUrl).origin
+    }
+    if (url.protocol !== 'file:') return false
+    return resolve(fileURLToPath(url)) === resolve(rendererFile)
+  } catch {
+    return false
+  }
+}
 
 function preloadPath(): string {
   // Prefer the CommonJS preload, which works with sandbox: true.
@@ -43,6 +62,16 @@ function createWindow(): BrowserWindow {
   win.webContents.setWindowOpenHandler(({ url }) => {
     void shell.openExternal(url)
     return { action: 'deny' }
+  })
+
+  // Block unexpected top-level navigation away from the local app (the dev
+  // server origin in development, the packaged renderer file otherwise).
+  const rendererFile = join(mainDir, '../renderer/index.html')
+  win.webContents.on('will-navigate', (event, url) => {
+    if (!isAppNavigation(url, rendererFile)) event.preventDefault()
+  })
+  win.webContents.on('will-redirect', (event, url) => {
+    if (!isAppNavigation(url, rendererFile)) event.preventDefault()
   })
 
   if (process.env.ELECTRON_RENDERER_URL) {

@@ -38,6 +38,8 @@ export class GameSession {
   private breathOpen = false
   /** Level 1: when the current deliberate blow was confirmed. */
   private levelOneConfirmedAtMs: number | null = null
+  /** Candles already out when the current deliberate breath was confirmed. */
+  private outAtBreathStart = 0
   private stats: RoundStats | null = null
   private hint = 'Read the consent note to begin.'
 
@@ -141,6 +143,19 @@ export class GameSession {
     return this.snapshot()
   }
 
+  /**
+   * Safety fallback: grant the wish from the keyboard (Space) while the round
+   * waits for a held smile, so a player is never stuck if lighting or framing
+   * hides the facial landmarks. Does nothing outside the smile phase.
+   */
+  grantWishFallback(): boolean {
+    if (this.phase !== 'smile') return false
+    this.phase = 'wishGranted'
+    this.stats = this.buildStats()
+    this.hint = 'Wish granted.'
+    return true
+  }
+
   nextLevel(): void {
     if (this.phase !== 'wishGranted') return
     this.levelIndex = Math.min(this.levelIndex + 1, LEVELS.length - 1)
@@ -196,14 +211,22 @@ export class GameSession {
       this.candlesThisBreath = 0
       this.breathOpen = true
     }
-    if (blow.blowStarted) this.levelOneConfirmedAtMs = blow.tMs ?? null
+    if (blow.blowStarted) {
+      this.levelOneConfirmedAtMs = blow.tMs ?? null
+      this.outAtBreathStart = this.candles.filter((c) => !c.lit).length
+    }
     if (blow.isDeliberate || this.levelOneFinishPending(blow)) {
       const level = levelAt(this.levelIndex)
       // The first candle goes out as soon as a deliberate blow is confirmed, so
       // the player sees the blow register; the rest follow by blow energy.
+      // Blow energy restarts at 0 for every breath, so count from the candles
+      // that were already out when this breath began. Otherwise a second breath
+      // on the 5/7/10-candle cakes put nothing out until it beat the first one.
+      // The One Breath Challenge stays on this breath's energy alone.
+      const outBefore = level.oneBreath ? 0 : this.outAtBreathStart
       let targetOut = Math.min(
         level.candles,
-        Math.max(1, Math.floor(blow.blowEnergy / level.energyPerCandle))
+        outBefore + Math.max(1, Math.floor(blow.blowEnergy / level.energyPerCandle))
       )
       if (this.levelIndex === 0) {
         // Level 1 is the judge's first cake: once a deliberate blow is confirmed,
@@ -238,6 +261,7 @@ export class GameSession {
   }
 
   private resetCandles(): void {
+    this.outAtBreathStart = 0
     const count = levelAt(this.levelIndex).candles
     this.candles = Array.from({ length: count }, () => ({ lit: true, extinguish: 0 }))
   }
