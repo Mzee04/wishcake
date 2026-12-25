@@ -36,6 +36,8 @@ export class GameSession {
   private breathSteadiness: number[] = []
   /** True while a deliberate breath is in progress and not yet recorded. */
   private breathOpen = false
+  /** Level 1: when the current deliberate blow was confirmed. */
+  private levelOneConfirmedAtMs: number | null = null
   private stats: RoundStats | null = null
   private hint = 'Read the consent note to begin.'
 
@@ -105,12 +107,8 @@ export class GameSession {
       if (this.candles.every((c) => !c.lit)) {
         // The round usually ends while the final breath is still held, so that
         // breath never fires blowEnded. Record it here with its live steadiness.
-        if (this.breathOpen) {
-          this.recordBreath(
-            Math.max(blow.blowDurationMs, blow.eventDurationMs),
-            blow.blowSteadiness
-          )
-        }
+        // Keep the final breath open until it actually ends, so exhale time
+        // covers the whole held breath rather than the moment the last candle went out.
         this.hint = 'Every candle is out. Hold a real smile to make a wish.'
         this.phase = 'smile'
         this.smile.reset()
@@ -122,6 +120,9 @@ export class GameSession {
     }
 
     if (this.phase === 'smile') {
+      if (blow.blowEnded && this.breathOpen) {
+        this.recordBreath(blow.lastBlowDurationMs, blow.lastBlowSteadiness)
+      }
       const smile = this.smile.update(frame.tMs, frame.landmarks)
       if (smile.justGranted || smile.held) {
         this.phase = 'wishGranted'
@@ -177,18 +178,39 @@ export class GameSession {
     }
   }
 
+  private levelOneFinishPending(blow: BlowDetectorState): boolean {
+    if (this.levelIndex !== 0 || this.levelOneConfirmedAtMs === null) return false
+    if (blow.isDeliberate) return false
+    const since = blow.tMs - this.levelOneConfirmedAtMs
+    // The breath can end a frame or two after a late confirmation. Finish the
+    // level-1 candles during that short recovery instead of leaving them lit.
+    return since >= 0 && since <= 360 && blow.phase !== 'candidate' && blow.phase !== 'puff'
+  }
+
   private applyBlow(blow: BlowDetectorState): void {
     if (blow.blowStarted) {
       this.breathCount += 1
       this.candlesThisBreath = 0
       this.breathOpen = true
     }
-    if (blow.isDeliberate) {
+    if (blow.blowStarted) this.levelOneConfirmedAtMs = blow.tMs ?? null
+    if (blow.isDeliberate || this.levelOneFinishPending(blow)) {
       const level = levelAt(this.levelIndex)
-      const targetOut = Math.min(
+      // The first candle goes out as soon as a deliberate blow is confirmed, so
+      // the player sees the blow register; the rest follow by blow energy.
+      let targetOut = Math.min(
         level.candles,
-        Math.floor(blow.blowEnergy / level.energyPerCandle)
+        Math.max(1, Math.floor(blow.blowEnergy / level.energyPerCandle))
       )
+      if (this.levelIndex === 0) {
+        // Level 1 is the judge's first cake: once a deliberate blow is confirmed,
+        // the other two candles follow quickly while the blow is still held, so a
+        // normal 1.2–2 s birthday blow clears all three.
+        const held = blow.deliberateMs
+        const heldForLevel = this.levelOneConfirmedAtMs === null ? held : Math.max(held, blow.tMs - this.levelOneConfirmedAtMs)
+        const byTime = heldForLevel >= 180 ? 3 : heldForLevel >= 80 ? 2 : 1
+        targetOut = Math.min(level.candles, Math.max(targetOut, byTime))
+      }
       let currentlyOut = this.candles.filter((c) => !c.lit).length
       while (currentlyOut < targetOut) {
         const candle = this.candles[currentlyOut]
@@ -218,6 +240,13 @@ export class GameSession {
   }
 
   private buildStats(): RoundStats {
+    if (this.breathOpen) {
+      const blow = this.blow.getState()
+      this.recordBreath(
+        Math.max(blow.blowDurationMs, blow.eventDurationMs, blow.lastBlowDurationMs),
+        blow.blowSteadiness
+      )
+    }
     const level = levelAt(this.levelIndex)
     // Exhale time is the total across every deliberate breath in the round.
     const exhaleDurationMs = this.breathDurationsMs.reduce((sum, d) => sum + d, 0)

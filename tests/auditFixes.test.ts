@@ -100,8 +100,25 @@ describe('audit fixes', () => {
     feed(session, tr)
     expect(session.snapshot().phase).toBe('blowing')
 
+    // Level 1 now clears on one sustained birthday blow, so multi-breath
+    // accounting is checked on level 2 (five candles).
+    exhaleTo(tr, -2.4, 400, 2500)
+    let cleared = feed(session, tr)
+    exhaleTo(tr, 0, 300, 0)
+    const smile = makeFace('smile')
+    for (let i = 0; i < 45 && cleared.phase !== 'wishGranted'; i += 1) {
+      cleared = session.ingest({ tMs: tr.t, chest: 0, pulse: 0.2, pulseRate: 72, landmarks: smile })
+      tr.t += DT
+    }
+    expect(cleared.phase).toBe('wishGranted')
+    session.nextLevel()
+    expect(session.snapshot().levelIndex).toBe(1)
+    breathe(tr, 4200, 1, 15)
+    feed(session, tr)
+    expect(session.snapshot().phase).toBe('blowing')
+
     // Breath 1: medium hold, clears some but not all candles, then ends.
-    exhaleTo(tr, -2.3, 400, 1500)
+    exhaleTo(tr, -2.3, 400, 700)
     exhaleTo(tr, 0, 400, 0)
     breathe(tr, 2000, 1, 15)
     let snap = feed(session, tr)
@@ -118,7 +135,7 @@ describe('audit fixes', () => {
     expect(snap.phase).toBe('wishGranted')
     const stats = snap.stats
     expect(stats?.candlesClearedPerBreath).toHaveLength(2)
-    expect(stats?.candlesClearedPerBreath.reduce((a, b) => a + b, 0)).toBe(3)
+    expect(stats?.candlesClearedPerBreath.reduce((a, b) => a + b, 0)).toBe(5)
     expect(stats?.candlesClearedPerBreath[1] ?? 0).toBeGreaterThan(0)
     // Total exhale time covers both breaths, so it is longer than either alone.
     expect(stats?.exhaleDurationMs ?? 0).toBeGreaterThan(3000)
