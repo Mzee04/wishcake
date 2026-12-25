@@ -90,11 +90,14 @@ export class GameSession {
     const blow = this.blow.update(frame.tMs, frame.chest)
 
     if (this.phase === 'calibration') {
-      if (blow.calibrated) {
-        this.phase = 'blowing'
-        this.hint = 'Blow toward the cake: a short puff dips the flames, a long breath puts candles out.'
+      if (!blow.calibrated) {
+        return this.snapshot()
       }
-      return this.snapshot()
+      this.phase = 'blowing'
+      this.hint = 'Blow toward the cake: a short puff dips the flames, a long breath puts candles out.'
+      // A blow held through calibration is confirmed on this same frame
+      // (blowStarted). Fall through so that breath is counted; otherwise the
+      // result card showed 0.0s exhale and 0 candles cleared.
     }
 
     if (this.phase === 'blowing') {
